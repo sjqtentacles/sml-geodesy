@@ -16,7 +16,8 @@ true north in `[0, 360)`.
   `initialBearing`, `finalBearing`, `destination`, `midpoint`.
 - **Geodesic** (ellipsoidal, Vincenty): `vincentyInverse` (distance + initial
   and final bearings, iterative; tolerance `1e-12`, capped at 1000 iterations),
-  `vincentyDistance`, and `vincentyDirect`.
+  `vincentyDistance`, and `vincentyDirect`. The inverse does not converge for
+  nearly antipodal points; `vincentyInverseChecked` reports whether it did.
 - **UTM**: `toUtm` / `fromUtm` (Snyder transverse-Mercator series).
 
 > MGRS encode/decode is **deferred** (noted as a bonus in the build plan): the
@@ -44,6 +45,9 @@ structure Geodesy : sig
 
   val vincentyInverse :
     point * point -> { distance:real, initialBearing:real, finalBearing:real }
+  val vincentyInverseChecked :
+    point * point -> { distance:real, initialBearing:real, finalBearing:real,
+                       iterations:int, converged:bool }
   val vincentyDistance : point * point -> real
   val vincentyDirect :
     point * real * real -> { point : point, finalBearing : real }
@@ -127,14 +131,14 @@ examples/
   demo.sml       distances, bearings, Vincenty, UTM
 test/
   harness.sml    shared assertion harness
-  test.sml       reference vectors (56 checks)
+  test.sml       reference vectors (89 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-56 deterministic checks against independently-computed reference vectors (all
+89 deterministic checks against independently-computed reference vectors (all
 real comparisons use an epsilon, never `=`):
 
 - **Haversine**: London->JFK = 5560946.887 m (mean radius 6371008.8 m),

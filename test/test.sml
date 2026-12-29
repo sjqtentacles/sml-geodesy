@@ -55,6 +55,19 @@ struct
                   G.haversine { lat1 = 0.0, lon1 = 0.0, lat2 = 0.0, lon2 = 90.0 },
                   1e~3)
 
+      (* antipodal points: rounding must not push the haversine past 1 *)
+      val halfway = G.meanRadius * Math.pi
+      fun antipodal (la, lo) =
+        G.haversine { lat1 = real la, lon1 = real lo - 180.0,
+                      lat2 = real (~la), lon2 = real lo }
+      val () = close "antipodal (8,-180)..(-8,0) = R*pi" (halfway, antipodal (8, 0), 1.0)
+      (* one rounding step in the haversine near 1 is worth 0.13 m here *)
+      fun allLon (la, lo) =
+        lo >= 180 orelse
+        (Real.abs (antipodal (la, lo) - halfway) <= 1.0 andalso allLon (la, lo + 1))
+      fun allLat la = la > 90 orelse (allLon (la, 0) andalso allLat (la + 1))
+      val () = check "every whole-degree antipodal pair = R*pi" (allLat 0)
+
       val () = section "Bearings"
       val () = close "initial bearing London->JFK = 288.131236"
                  (288.131236, G.initialBearing (london, jfk), 1e~4)
@@ -69,6 +82,20 @@ struct
       val () = check "final bearing in [0,360)"
                  (let val fb = G.finalBearing (london, jfk)
                   in fb >= 0.0 andalso fb < 360.0 end)
+
+      (* a longitude difference so small that bearing + 360 rounds to 360 *)
+      val origin = { lat = 0.0, lon = 0.0 } : G.point
+      val hairWest = { lat = 10.0, lon = ~1.0e~15 } : G.point
+      fun inRange b = b >= 0.0 andalso b < 360.0
+      val () = check "hair west of north: initial bearing < 360"
+                 (inRange (G.initialBearing (origin, hairWest)))
+      val () = check "hair west of north: final bearing < 360"
+                 (inRange (G.finalBearing (origin, hairWest)))
+      val vh = G.vincentyInverse (origin, hairWest)
+      val () = check "hair west of north: Vincenty bearings < 360"
+                 (inRange (#initialBearing vh) andalso inRange (#finalBearing vh))
+      val () = close "just west of north is still just below 360"
+                 (359.99999, G.initialBearing (origin, { lat = 10.0, lon = ~1.76e~6 }), 1e~5)
 
       val () = section "Destination + midpoint (great circle)"
       val d1 = G.destination (london, 90.0, 1000000.0)
@@ -105,6 +132,26 @@ struct
                  (0.0, G.vincentyDistance ({lat=1.0,lon=2.0}, {lat=1.0,lon=2.0}),
                   1e~6)
 
+      val () = section "Vincenty inverse convergence"
+      val vc = G.vincentyInverseChecked (flinders, buninyong)
+      val () = check "ordinary pair converges" (#converged vc)
+      val () = check "ordinary pair takes few iterations" (#iterations vc < 20)
+      val () = check "checked and unchecked agree"
+                 (Real.== (#distance vc, #distance vi)
+                  andalso Real.== (#initialBearing vc, #initialBearing vi)
+                  andalso Real.== (#finalBearing vc, #finalBearing vi))
+      val () = check "coincident points converge"
+                 (#converged (G.vincentyInverseChecked (origin, origin)))
+      val vp = G.vincentyInverseChecked ({ lat = 90.0, lon = 0.0 }, { lat = ~90.0, lon = 0.0 })
+      val () = check "pole to pole converges" (#converged vp)
+      val () = close "pole to pole = 20003931.459 m" (20003931.4586, #distance vp, 1e~3)
+      val va = G.vincentyInverseChecked (origin, { lat = 0.0, lon = 180.0 })
+      val () = check "equatorial antipodes do not converge" (not (#converged va))
+      val () = checkInt "iterations stop at the cap" (1000, #iterations va)
+      val () = check "(0,0)..(0.5,179.7) does not converge"
+                 (not (#converged (G.vincentyInverseChecked
+                                     (origin, { lat = 0.5, lon = 179.7 }))))
+
       val () = section "Vincenty direct (round-trips inverse)"
       val vd = G.vincentyDirect (flinders, #initialBearing vi, #distance vi)
       val () = close "direct returns Buninyong lat"
@@ -134,6 +181,30 @@ struct
       val () = checkInt "equator(3E) zone = 31" (31, #zone ue)
       val () = close "equator easting = 500000" (500000.0, #easting ue, 1e~4)
       val () = close "equator northing = 0" (0.0, #northing ue, 1e~4)
+
+      val () = section "UTM longitude wrapping"
+      fun sameUtm name (lon, wrapped) =
+        let
+          val p = G.toUtm { lat = 10.0, lon = lon }
+          val q = G.toUtm { lat = 10.0, lon = wrapped }
+        in
+          checkInt (name ^ " zone") (#zone q, #zone p);
+          close (name ^ " easting") (#easting q, #easting p, 1e~6);
+          close (name ^ " northing") (#northing q, #northing p, 1e~6)
+        end
+      val u190 = G.toUtm { lat = 10.0, lon = 190.0 }
+      val () = checkInt "190E zone = 2" (2, #zone u190)
+      val () = close "190E easting = 609600.7725" (609600.7725, #easting u190, 1e~3)
+      val () = close "190E northing = 1105578.5892" (1105578.5892, #northing u190, 1e~3)
+      val () = sameUtm "190E is 170W" (190.0, ~170.0)
+      val () = sameUtm "190W is 170E" (~190.0, 170.0)
+      val () = sameUtm "550E is 170W" (550.0, ~170.0)
+      val () = sameUtm "360E is 0" (360.0, 0.0)
+      val () = checkInt "180 stays in zone 60" (60, #zone (G.toUtm { lat = 10.0, lon = 180.0 }))
+      val () = checkInt "180W is zone 1" (1, #zone (G.toUtm { lat = 10.0, lon = ~180.0 }))
+      val () = check "huge longitude gives a valid zone"
+                 (let val z = #zone (G.toUtm { lat = 0.0, lon = 1.0e12 })
+                  in z >= 1 andalso z <= 60 end)
 
       val () = section "UTM round-trips (toUtm then fromUtm)"
       fun roundtrip (p : G.point) name =
