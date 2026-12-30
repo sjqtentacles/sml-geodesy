@@ -28,17 +28,16 @@ struct
   fun deg r = r * 180.0 / pi
   fun sq (x : real) = x * x
 
-  (* normalise a bearing to [0, 360) degrees *)
+  (* normalise a bearing to [0, 360) degrees. Adding 360 to a tiny negative
+     remainder rounds to 360 itself, which is direction 0. *)
   fun norm360 d =
-    let val m = Real.rem (d, 360.0)
-    in if m < 0.0 then m + 360.0 else m end
-
-  (* wrap a longitude to (-180, 180] degrees *)
-  fun wrap180 d =
     let
-      val m = Real.rem (d + 180.0, 360.0)
+      val m = Real.rem (d, 360.0)
       val m = if m < 0.0 then m + 360.0 else m
-    in m - 180.0 end
+    in if m >= 360.0 then 0.0 else m end
+
+  (* wrap a longitude to [-180, 180) degrees *)
+  fun wrap180 d = norm360 (d + 180.0) - 180.0
 
   (* ---------------- Great-circle (spherical) ---------------- *)
 
@@ -50,6 +49,8 @@ struct
       val dlam = rad (lon2 - lon1)
       val h = sq (Math.sin (dphi / 2.0))
               + Math.cos p1 * Math.cos p2 * sq (Math.sin (dlam / 2.0))
+      (* rounding can push h just past 1 for antipodal points *)
+      val h = if h > 1.0 then 1.0 else if h < 0.0 then 0.0 else h
       val c = 2.0 * Math.atan2 (Math.sqrt h, Math.sqrt (1.0 - h))
     in meanRadius * c end
 
@@ -96,7 +97,7 @@ struct
   val vincentyTol  = 1.0e~12
   val vincentyIter = 1000
 
-  fun vincentyInverse ({ lat = la1, lon = lo1 }, { lat = la2, lon = lo2 }) =
+  fun vincentyInverseChecked ({ lat = la1, lon = lo1 }, { lat = la2, lon = lo2 }) =
     let
       val capL = rad (lo2 - lo1)
       val u1 = Math.atan ((1.0 - f) * Math.tan (rad la1))
@@ -125,15 +126,18 @@ struct
                    * (sigma + cc * sinSigma
                               * (cos2SigmaM + cc * cosSigma
                                  * (~1.0 + 2.0 * sq cos2SigmaM)))
+          val converged = Real.abs (lambda' - lambda) < vincentyTol
         in
-          if (Real.abs (lambda' - lambda) < vincentyTol) orelse (n >= vincentyIter)
+          if converged orelse n >= vincentyIter
           then { sinSigma = sinSigma, cosSigma = cosSigma, sigma = sigma,
                  cosSqAlpha = cosSqAlpha, cos2SigmaM = cos2SigmaM,
-                 sinL = sinL, cosL = cosL }
+                 sinL = sinL, cosL = cosL,
+                 iterations = n, converged = converged }
           else loop (lambda', n + 1)
         end
 
-      val { sinSigma, cosSigma, sigma, cosSqAlpha, cos2SigmaM, sinL, cosL } =
+      val { sinSigma, cosSigma, sigma, cosSqAlpha, cos2SigmaM, sinL, cosL,
+            iterations, converged } =
         loop (capL, 0)
 
       val uSq = cosSqAlpha * (a * a - b * b) / (b * b)
@@ -155,7 +159,18 @@ struct
     in
       { distance = s,
         initialBearing = norm360 (deg alpha1),
-        finalBearing = norm360 (deg alpha2) }
+        finalBearing = norm360 (deg alpha2),
+        iterations = iterations,
+        converged = converged }
+    end
+
+  fun vincentyInverse (p1, p2) =
+    let
+      val { distance, initialBearing, finalBearing, ... } =
+        vincentyInverseChecked (p1, p2)
+    in
+      { distance = distance, initialBearing = initialBearing,
+        finalBearing = finalBearing }
     end
 
   fun vincentyDistance (p1, p2) = #distance (vincentyInverse (p1, p2))
@@ -231,6 +246,9 @@ struct
 
   fun toUtm { lat, lon } =
     let
+      (* bring an out-of-range longitude into range first; 180 itself stays
+         in zone 60 *)
+      val lon = if lon < ~180.0 orelse lon > 180.0 then wrap180 lon else lon
       val zone = zoneOf lon
       val lon0 = centralMeridian zone
       val phi = rad lat

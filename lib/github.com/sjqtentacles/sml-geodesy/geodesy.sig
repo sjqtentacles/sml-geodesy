@@ -52,10 +52,20 @@ sig
 
   (* Vincenty inverse: distance (m) and initial/final bearings (deg) of the
      geodesic between two points. Iterative; converges to < 1e-12 rad in
-     longitude difference, capped at 1000 iterations. *)
+     longitude difference, capped at 1000 iterations. The iteration does not
+     converge for nearly antipodal points: the result is then the last iterate,
+     whose distance can be 100 km too short, and only
+     `vincentyInverseChecked` says so. *)
   val vincentyInverse :
         point * point ->
         { distance : real, initialBearing : real, finalBearing : real }
+
+  (* The same result plus how it was reached. `converged` is false when the
+     iteration cap (1000) was hit; the other fields are then not a geodesic. *)
+  val vincentyInverseChecked :
+        point * point ->
+        { distance : real, initialBearing : real, finalBearing : real,
+          iterations : int, converged : bool }
 
   (* Distance only (m), via `vincentyInverse`. *)
   val vincentyDistance : point * point -> real
@@ -67,7 +77,8 @@ sig
 
   (* ---- UTM (WGS-84 transverse Mercator) ---- *)
 
-  (* Project a point to its UTM zone (Norway/Svalbard exceptions not applied). *)
+  (* Project a point to its UTM zone (Norway/Svalbard exceptions not applied).
+     A longitude outside [-180, 180] is wrapped into that range first. *)
   val toUtm   : point -> utm
   val fromUtm : utm -> point
 end
